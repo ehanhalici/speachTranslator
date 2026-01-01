@@ -1,0 +1,33 @@
+[project]
+name = "mulakat"
+version = "0.1.0"
+description = "Canli ses modelleme"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+             "quickmt",
+             "en-core-web-trf",
+             "sentencepiece",
+             "sphn",      
+             "torch",
+             "moshi",  
+             "sounddevice",
+             "numpy<2.0.0"
+
+]
+
+# --- EKLENECEK KISIM ---
+
+# 1. PyTorch CUDA Index'ini tanımlıyoruz
+[[tool.uv.index]]
+name = "pytorch-cu121"
+url = "https://download.pytorch.org/whl/cu121"
+explicit = true
+
+# 2. Torch ve ilgili paketlerin BU indexten çekilmesini zorunlu kılıyoruz
+[tool.uv.sources]
+torch = { index = "pytorch-cu121" }
+torchvision = { index = "pytorch-cu121" }
+torchaudio = { index = "pytorch-cu121" }
+en-core-web-trf = { path = "en_core_web_trf-3.7.3-py3-none-any.whl" }
+quickmt = { path = "./quickmt", editable = true }

@@ -1,0 +1,16 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# other
+en_core_web_trf-3.7.3-py3-none-any.whl
+quickmt
+quickmt-en-tr
+stt-2.6b-en
