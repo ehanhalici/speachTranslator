@@ -136,10 +136,9 @@ class Audio:
                             blocksize=read_chunk_size,
                             device=device_index,
                             callback=Audio.callback):
-            
-            try:
-                Print.clear()
-                while True:
+            Print.clear()
+            while True:            
+                try:
                     data_np = Audio.get_data_to_queue()
                     if data_np is None: continue
                     new_tensor = Audio.create_tensor(data_np=data_np, device_rate=device_rate, model_rate=model_rate)
@@ -151,10 +150,11 @@ class Audio:
                         tokens = Audio.process_chunk(chunk=chunk_to_process)
                         if tokens is None: continue
                         Audio.write_tokens(tokens=tokens)
-            except KeyboardInterrupt:
-                print("\nKapatıldı.")
-            except Exception as e:
-                print(f"\nHata oluştu: {e}")
+                except KeyboardInterrupt:
+                    print("\nKapatıldı.")
+                    break
+                except Exception as e:
+                    print(f"\nHata oluştu: {e}")
 
 
 
@@ -223,5 +223,6 @@ class Audio:
                 Print.end_line()
 
             Print.render_block()
+
 if __name__ == "__main__":
     Audio.listen()
