@@ -28,14 +28,8 @@ Everything runs locally on your machine, leveraging GPU acceleration for minimal
 
 ## ⚙️ Installation
 
-1. **Clone the repository:**
-   ```bash
-   git clone <your-repo-url>
-   cd speachTranslator
 
-```
-
-2. **Prepare Local Models & Assets:**
+1. **Prepare Local Models & Assets:**
 Before running the application, ensure you have the required local models placed in the project root:
 * `stt-2.6b-en/`: Directory containing the Moshi/Mimi weights and tokenizer (`model.safetensors`, `config.json`, etc.).
 * `quickmt-en-tr/`: Directory containing the `quickmt` translation model.
@@ -43,7 +37,7 @@ Before running the application, ensure you have the required local models placed
 * `quickmt/`: The local QuickMT source directory.
 
 
-3. **Install Dependencies:**
+2. **Install Dependencies:**
 This project uses `uv` for dependency management and enforces the `pytorch-cu121` index for CUDA 12.1 support. Run the following command to sync and install everything:
 ```bash
 uv sync
@@ -56,6 +50,7 @@ uv sync
 
 1. **Start the Application:**
 Run the main script to start the STT and translation engine:
+
 ```bash
 python main.py
 
