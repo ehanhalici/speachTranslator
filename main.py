@@ -12,39 +12,111 @@ import sentencepiece
 from moshi.models import loaders, MimiModel, LMModel, LMGen
 from torch.types import Tensor
 from translator_helper import translate
+import os
 
+import torch
+import torch._dynamo
+import logging
+
+# # 1. Derleme (Compile) hatalarını görmezden gel ve Eager moduna düş
+# torch._dynamo.config.suppress_errors = True
+# torch._dynamo.config.verbose = False
+
+# # 2. CUDA Graph hatasını önlemek için (CUDAGeneratorImpl hatası için)
+# # Bu, belleği biraz daha fazla kullanabilir ama çökmeyi engeller.
+# torch.backends.cudnn.benchmark = False
+
+# # 1. PyTorch Dynamo Loglarını Sustur
+# # Bu loglar "W0128..." ile başlayan kalabalık yazıları engeller.
+# logging.getLogger("torch._dynamo").setLevel(logging.CRITICAL)
+# logging.getLogger("torch._inductor").setLevel(logging.CRITICAL)
+
+# # 2. Derleme Hatası Olursa Programı Çökertme (Eager moda düş)
+# torch._dynamo.config.suppress_errors = True
+# torch._dynamo.config.verbose = False
+
+# # 3. İsteğe bağlı: GCC hata çıktılarını tamamen boğmak için
+# # Sadece Linux/NixOS için çevre değişkeni ayarı
+# os.environ["TORCH_LOGS"] = "-dynamo,-inductor"
+# os.environ["TORCHDYNAMO_VERBOSE"] = "0"
+
+import shutil
+import textwrap
+import sys
 
 class Print:
     buffer = ""
     line = 1
+    
+    # Bir önceki bloğun ne kadar yer kapladığını tutmak için
+    last_en_height = 0
+    last_tr_height = 0
+
+    @classmethod
+    def get_terminal_width(cls):
+        # Terminal genişliğini al, bulamazsa varsayılan 80 kullan
+        return shutil.get_terminal_size((80, 20)).columns
 
     @classmethod
     def add_en(cls, text):
-        cls.buffer += f"\033[{cls.line};1H{cls.RED_STR(text)}\033[K"
+        width = cls.get_terminal_width()
+        # Metni terminal genişliğine göre parçalara böl (liste döner)
+        wrapped_lines = textwrap.wrap(text, width=width)
+        
+        # Kaç satır sürdüğünü kaydet (Türkçe metin bunun altına gelecek)
+        cls.last_en_height = len(wrapped_lines)
+        
+        for i, line_text in enumerate(wrapped_lines):
+            # Her satırı olması gereken konuma (cls.line + i) yaz
+            # \033[K satırın geri kalanını temizler
+            cls.buffer += f"\033[{cls.line + i};1H{cls.RED_STR(line_text)}\033[K"
 
     @classmethod
     def add_tr(cls, text):
-        cls.buffer += f"\033[{cls.line + 1};1H{cls.BLUE_STR(text)}\033[K"
+        width = cls.get_terminal_width()
+        wrapped_lines = textwrap.wrap(text, width=width)
+        
+        cls.last_tr_height = len(wrapped_lines)
+        
+        # Türkçe metin, İngilizce metnin bittiği yerden başlamalı
+        start_row = cls.line + cls.last_en_height
+        
+        for i, line_text in enumerate(wrapped_lines):
+            cls.buffer += f"\033[{start_row + i};1H{cls.BLUE_STR(line_text)}\033[K"
 
     @classmethod
     def end_line(cls):
-        cls.buffer = "" 
-        cls.line += 3
+        # Bir sonraki bloğun başlayacağı satırı hesapla:
+        # Mevcut satır + İngilizce yüksekliği + Türkçe yüksekliği + 1 satır boşluk
+        total_height = cls.last_en_height + cls.last_tr_height
+        cls.line += total_height + 1
+        
+        # Buffer'ı sıfırla ama render_block öncesi değil, render sonrası sıfırlanması daha mantıklı olabilir.
+        # Senin yapında render_block buffer'ı kullanıp ekrana basıyor, o yüzden burada buffer'ı silmiyoruz.
+        # Sadece satır sayacını güncelliyoruz.
         
     @classmethod
     def render_block(cls):
-        cls.buffer += f"\033[{cls.line + 2};1H"
-        print(cls.buffer, end='\n', flush=True)
+        # İmleci en son yazılan satırın da altına taşı ki sonraki print'ler çakışmasın
+        total_height = cls.last_en_height + cls.last_tr_height
+        cls.buffer += f"\033[{cls.line + total_height + 1};1H"
+        
+        print(cls.buffer, end='', flush=True)
+        # Buffer'ı yazdırdıktan sonra temizlemek daha güvenlidir
+        cls.buffer = ""
 
     @classmethod
     def clear(cls):
         print("\033[2J\033[H", end="", flush=True)
         cls.line = 1
-        
+        cls.last_en_height = 0
+        cls.last_tr_height = 0
+        cls.buffer = ""
+
     @staticmethod
     def RED_STR(text): return f"\033[91m{text}\033[0m"
     @staticmethod
-    def BLUE_STR(text): return f"\033[94m{text}\033[0m"
+    def BLUE_STR(text): return f"\033[94m{text}\033[0m"    
     
 DEVICE = "cuda"
 
@@ -95,6 +167,45 @@ def get_input_device_index() -> Tuple[int, int]:
     devices = sd.query_devices()
     print(devices)
     device_index = int(input("Lütfen ID girin: "))
+    device_info = sd.query_devices(device_index, 'input')
+    device_rate = int(device_info['default_samplerate'])
+
+    print(f"Seçilen: {device_info['name']} (ID: {device_index})")
+    return device_index, device_rate
+
+def _get_input_device_index() -> Tuple[int, int]:
+    print("\n=== SES GİRİŞ CİHAZLARI ===")
+    devices = sd.query_devices()
+    
+    # 1. Önce Monitor Cihazlarını (Sistem Sesi) Bul ve Listele
+    print(f"\n{Print.BLUE_STR('--- SİSTEM SESİ KAYNAKLARI (BUNLARDAN BİRİNİ SEÇİN) ---')}")
+    system_devices = []
+    for i, dev in enumerate(devices):
+        # 'max_input_channels > 0' -> Kayıt yapabilir demek
+        # 'monitor' isminde geçiyorsa -> Bu bir hoparlör çıkışının kopyasıdır
+        if dev['max_input_channels'] > 0 and 'monitor' in dev['name'].lower():
+            print(f"ID: {i} | İsim: {dev['name']}")
+            system_devices.append(i)
+
+    # 2. Diğer Cihazları (Mikrofonlar) Listele
+    print(f"\n{Print.RED_STR('--- MİKROFONLAR (BUNLARI SEÇME) ---')}")
+    for i, dev in enumerate(devices):
+        if dev['max_input_channels'] > 0 and 'monitor' not in dev['name'].lower():
+            print(f"ID: {i} | İsim: {dev['name']}")
+
+    # Kullanıcıdan Seçim Al
+    print("\n" + "-"*30)
+    print("İPUCU: Firefox sesini almak için yukarıdaki 'SİSTEM SESİ' listesinden,")
+    print("genellikle 'Analog Stereo Monitor' veya 'Remapped Monitor' olanı seçmelisin.")
+    
+    while True:
+        try:
+            val = input(f"Lütfen ID girin: ")
+            device_index = int(val)
+            break
+        except ValueError:
+            print("Geçersiz giriş, sayı giriniz.")
+
     device_info = sd.query_devices(device_index, 'input')
     device_rate = int(device_info['default_samplerate'])
 
@@ -155,7 +266,6 @@ class Audio:
                     break
                 except Exception as e:
                     print(f"\nHata oluştu: {e}")
-
 
 
     @staticmethod
