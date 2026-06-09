@@ -1,76 +1,102 @@
-{ pkgs ? import <nixpkgs> { config.allowUnfree = true; } }:
+let
+  unstable = import (fetchTarball "https://github.com/NixOS/nixpkgs/archive/nixos-unstable.tar.gz") {
+    config.allowUnfree = true;
+    config.cudaSupport = true;
+  };
+  
+  pkgs = unstable;
+  cuda = pkgs.cudaPackages;
 
-(pkgs.buildFHSEnv {
-  name = "moshi-cuda-env";
+  llama-cpp-python-cuda = pkgs.python312Packages.llama-cpp-python.override {
+    cudaSupport = true;
+  };
 
-  # Bu ortamın içinde bulunacak paketler
-  targetPkgs = pkgs: (with pkgs; [
-    # --- TEMEL ARAÇLAR ---
+in
+pkgs.mkShell {
+  name = "stt-llm-mkshell-env";
+
+  # nativeBuildInputs derleme zamanında çalışan araçlar için kullanılır.
+  # pkg-config buraya eklendiğinde PKG_CONFIG_PATH değişkenini otomatik ayarlar.
+  nativeBuildInputs = with pkgs; [
+    pkg-config
+    cmake
+    gnumake
+    ninja
+  ];
+
+  buildInputs = with pkgs; [
+    # --- Python ve Paket Yönetimi ---
     python312
     uv
     git
-    
-    # --- DERLEME ARAÇLARI (Python.h hatasını çözenler) ---
-    gcc         # C Derleyicisi
-    gnumake     # Make aracı
-    binutils    # Linker araçları
-    
-    # --- SES KÜTÜPHANELERİ ---
-    portaudio
-    libsndfile
-    pkg-config
-    alsa-lib
 
-    # --- CUDA ve GPU ---
-    cudaPackages.cudatoolkit
-    cudaPackages.cudnn  # PyTorch performansı için ekledim
-    linuxPackages.nvidia_x11
-    
-    # --- SİSTEM KÜTÜPHANELERİ ---
+    # --- Ses Kütüphaneleri (Moshi ve PyAudio/SoundDevice için) ---
+    portaudio
+    alsa-lib
+    SDL2
+    SDL2.dev  # PkgConfig::SDL2 hatasını önler
+    libsndfile
+
+    # --- Sistem Kütüphaneleri ---
+    stdenv.cc.cc.lib
     zlib
     glib
-    stdenv.cc.cc.lib
-    numactl # Bazen GPU bellek yönetimi için istenir
-  ]);
 
-  # FHS ortamı içinde çoklu mimari desteği (Genellikle gerekli)
-  multiPkgs = pkgs: (with pkgs; [ zlib ]);
+    # --- CUDA Kütüphaneleri ---
+    cuda.cudatoolkit
+    cuda.cudnn
+    cuda.cuda_cudart
+    cuda.libcublas
+    cuda.libcusparse
+    cuda.libcurand
 
-  # Ortam açıldığında çalışacak komutlar
-  runScript = "bash";
+    llama-cpp-python-cuda
+  ];
 
-  # Ortam değişkenleri ve Başlangıç Ayarları
-  profile = ''
-    # 1. PYTHON HEADER DÜZELTMESİ (KRİTİK)
-    # Python.h dosyasının derleyici tarafından bulunmasını sağlar.
-    # FHS ortamında genellikle /usr/include altına linklenir ama garanti olsun diye kaynak path'i ekliyoruz.
-    export CPATH=/usr/include/python3.12:${pkgs.python312}/include/python3.12:$CPATH
-    export C_INCLUDE_PATH=$CPATH
-    export CPLUS_INCLUDE_PATH=$CPATH
+  shellHook = ''
+    # FHS olmadığı için kütüphanelerin tam Nix Store yollarını lib.makeLibraryPath ile dinamik olarak bağlıyoruz.
+    export LD_LIBRARY_PATH="/run/opengl-driver/lib:${pkgs.lib.makeLibraryPath [
+      pkgs.stdenv.cc.cc.lib
+      pkgs.portaudio
+      pkgs.alsa-lib
+      pkgs.libsndfile
+      pkgs.SDL2
+      pkgs.zlib
+      pkgs.glib
+      cuda.cudnn
+      cuda.cuda_cudart
+      cuda.libcublas
+      cuda.libcusparse
+      cuda.libcurand
+    ]}:$LD_LIBRARY_PATH"
 
-    # 2. CUDA ve GPU AYARLARI
-    export CUDA_HOME=${pkgs.cudaPackages.cudatoolkit}
-    export CUDA_PATH=${pkgs.cudaPackages.cudatoolkit}
-    
-    # Linker'ın kütüphaneleri bulması için
-    export LIBRARY_PATH=/usr/lib:/usr/lib64:${pkgs.cudaPackages.cudatoolkit}/lib:${pkgs.linuxPackages.nvidia_x11}/lib:$LIBRARY_PATH
-    export LD_LIBRARY_PATH=/run/opengl-driver/lib:/usr/lib:/usr/lib64:$LD_LIBRARY_PATH
-    
-    # 3. DERLEYİCİ TANIMLARI
-    # PyTorch'un hangi gcc'yi kullanacağını netleştiriyoruz
+    # CMake ve JIT için CUDA derleyici yolları
+    export CUDA_HOME=${cuda.cudatoolkit}
+    export CUDA_PATH=${cuda.cudatoolkit}
     export CC=gcc
     export CXX=g++
 
-    echo "--- Moshi FHS Ortamı (Python.h ve GCC Fixli) ---"
+    # uv pip install llama-cpp-python tetiklendiğinde C++ kaynak kodunu GPU'ya göre derleme bayrakları
+    export CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+    export SKBUILD_CONFIGURE_OPTIONS="-DGGML_CUDA=on -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+    export GGML_CUDA=1
+    export FORCE_CMAKE=1
+
+    # İzole ortamda olduğunu anlaman için özel prompt
     
-    # Otomatik venv aktivasyonu
+    echo "=========================================================="
+    echo "  Standart mkShell Ortamı (Moshi + Llama.cpp) Başlatıldı!"
+    echo "=========================================================="
+
     if [ -d ".venv" ]; then
-      source .venv/bin/activate
-      echo "✅ Sanal ortam (.venv) aktif edildi."
+        source .venv/bin/activate
+        echo "✅ .venv aktif edildi."
     else
-      echo "⚠️ .venv klasörü bulunamadı. 'uv venv' ile oluşturabilirsiniz."
+        echo "⚠️ .venv bulunamadı. Kurulum adımları:"
+        echo "1. uv venv"
+        echo "2. source .venv/bin/activate"
+        echo "3. uv sync"
+        echo "4. uv pip install llama-cpp-python --no-cache-dir"
     fi
-    
-    echo "✅ Derleme araçları ve CUDA hazır."
   '';
-}).env
+}

@@ -1,7 +1,10 @@
 from typing import Optional, Tuple, Any
 import queue
 import sys
-import numpy as np
+import os
+os.environ["TORCH_LOGS"] = "-dynamo,-inductor"
+os.environ["TORCHDYNAMO_VERBOSE"] = "0"
+
 import sounddevice as sd
 import torch
 import torch.nn.functional as F
@@ -9,18 +12,15 @@ import json
 from pathlib import Path
 from dataclasses import dataclass
 import sentencepiece
-from moshi.models import loaders, MimiModel, LMModel, LMGen
+from moshi.models import loaders, MimiModel, LMGen
 from torch.types import Tensor
 from translator_helper import translate
-import os
 
-import torch
 import torch._dynamo
-import logging
 
 # # 1. Derleme (Compile) hatalarını görmezden gel ve Eager moduna düş
-# torch._dynamo.config.suppress_errors = True
-# torch._dynamo.config.verbose = False
+torch._dynamo.config.suppress_errors = True
+torch._dynamo.config.verbose = False
 
 # # 2. CUDA Graph hatasını önlemek için (CUDAGeneratorImpl hatası için)
 # # Bu, belleği biraz daha fazla kullanabilir ama çökmeyi engeller.
@@ -35,88 +35,69 @@ import logging
 # torch._dynamo.config.suppress_errors = True
 # torch._dynamo.config.verbose = False
 
-# # 3. İsteğe bağlı: GCC hata çıktılarını tamamen boğmak için
-# # Sadece Linux/NixOS için çevre değişkeni ayarı
-# os.environ["TORCH_LOGS"] = "-dynamo,-inductor"
-# os.environ["TORCHDYNAMO_VERBOSE"] = "0"
-
-import shutil
-import textwrap
-import sys
+from rich.console import Console
+from rich.live import Live
+from rich.text import Text
 
 class Print:
-    buffer = ""
-    line = 1
-    
-    # Bir önceki bloğun ne kadar yer kapladığını tutmak için
-    last_en_height = 0
-    last_tr_height = 0
-
-    @classmethod
-    def get_terminal_width(cls):
-        # Terminal genişliğini al, bulamazsa varsayılan 80 kullan
-        return shutil.get_terminal_size((80, 20)).columns
+    console = Console()
+    _live = None
+    current_en = ""
+    current_tr = ""
 
     @classmethod
     def add_en(cls, text):
-        width = cls.get_terminal_width()
-        # Metni terminal genişliğine göre parçalara böl (liste döner)
-        wrapped_lines = textwrap.wrap(text, width=width)
-        
-        # Kaç satır sürdüğünü kaydet (Türkçe metin bunun altına gelecek)
-        cls.last_en_height = len(wrapped_lines)
-        
-        for i, line_text in enumerate(wrapped_lines):
-            # Her satırı olması gereken konuma (cls.line + i) yaz
-            # \033[K satırın geri kalanını temizler
-            cls.buffer += f"\033[{cls.line + i};1H{cls.RED_STR(line_text)}\033[K"
+        cls.current_en = text
 
     @classmethod
     def add_tr(cls, text):
-        width = cls.get_terminal_width()
-        wrapped_lines = textwrap.wrap(text, width=width)
-        
-        cls.last_tr_height = len(wrapped_lines)
-        
-        # Türkçe metin, İngilizce metnin bittiği yerden başlamalı
-        start_row = cls.line + cls.last_en_height
-        
-        for i, line_text in enumerate(wrapped_lines):
-            cls.buffer += f"\033[{start_row + i};1H{cls.BLUE_STR(line_text)}\033[K"
+        cls.current_tr = text
 
     @classmethod
     def end_line(cls):
-        # Bir sonraki bloğun başlayacağı satırı hesapla:
-        # Mevcut satır + İngilizce yüksekliği + Türkçe yüksekliği + 1 satır boşluk
-        total_height = cls.last_en_height + cls.last_tr_height
-        cls.line += total_height + 1
-        
-        # Buffer'ı sıfırla ama render_block öncesi değil, render sonrası sıfırlanması daha mantıklı olabilir.
-        # Senin yapında render_block buffer'ı kullanıp ekrana basıyor, o yüzden burada buffer'ı silmiyoruz.
-        # Sadece satır sayacını güncelliyoruz.
-        
+        # Live'ı durdur (transient=True olduğu için geçici içerik silinir)
+        if cls._live:
+            cls._live.stop()
+
+        # Cümlenin final halini normal print ile yaz - terminal scroll'u halleder
+        if cls.current_en:
+            cls.console.print(cls.current_en.rstrip('\n'), style="red")
+        if cls.current_tr:
+            cls.console.print(cls.current_tr, style="blue")
+        cls.console.print()  # Bloklar arası boşluk
+
+        cls.current_en = ""
+        cls.current_tr = ""
+
+        # Yeni cümle için yeni Live başlat
+        cls._live = Live(Text(""), console=cls.console, transient=True, refresh_per_second=4)
+        cls._live.start()
+
     @classmethod
     def render_block(cls):
-        # İmleci en son yazılan satırın da altına taşı ki sonraki print'ler çakışmasın
-        total_height = cls.last_en_height + cls.last_tr_height
-        cls.buffer += f"\033[{cls.line + total_height + 1};1H"
-        
-        print(cls.buffer, end='', flush=True)
-        # Buffer'ı yazdırdıktan sonra temizlemek daha güvenlidir
-        cls.buffer = ""
+        # Aktif cümleyi Live ile güncelle (Rich imleç/scroll'u halleder)
+        if cls._live:
+            content = Text()
+            if cls.current_en:
+                content.append(cls.current_en + "\n", style="red")
+            if cls.current_tr:
+                content.append(cls.current_tr, style="blue")
+            cls._live.update(content)
 
     @classmethod
     def clear(cls):
-        print("\033[2J\033[H", end="", flush=True)
-        cls.line = 1
-        cls.last_en_height = 0
-        cls.last_tr_height = 0
-        cls.buffer = ""
+        if cls._live:
+            cls._live.stop()
+        cls.console.clear()
+        cls.current_en = ""
+        cls.current_tr = ""
+        cls._live = Live(Text(""), console=cls.console, transient=True, refresh_per_second=4)
+        cls._live.start()
 
     @staticmethod
-    def RED_STR(text): return f"\033[91m{text}\033[0m"
+    def RED_STR(text): return f'\033[91m{text}\033[0m'
     @staticmethod
-    def BLUE_STR(text): return f"\033[94m{text}\033[0m"    
+    def BLUE_STR(text): return f'\033[94m{text}\033[0m'    
     
 DEVICE = "cuda"
 
@@ -163,7 +144,7 @@ def load_model() -> InferenceState:
     return InferenceState(mimi, text_tokenizer, lm, batch_size=1, device=DEVICE)
 
 
-def get_input_device_index() -> Tuple[int, int]:
+def _get_input_device_index() -> Tuple[int, int]:
     devices = sd.query_devices()
     print(devices)
     device_index = int(input("Lütfen ID girin: "))
@@ -173,7 +154,7 @@ def get_input_device_index() -> Tuple[int, int]:
     print(f"Seçilen: {device_info['name']} (ID: {device_index})")
     return device_index, device_rate
 
-def _get_input_device_index() -> Tuple[int, int]:
+def get_input_device_index() -> Tuple[int, int]:
     print("\n=== SES GİRİŞ CİHAZLARI ===")
     devices = sd.query_devices()
     
@@ -261,6 +242,7 @@ class Audio:
                         tokens = Audio.process_chunk(chunk=chunk_to_process)
                         if tokens is None: continue
                         Audio.write_tokens(tokens=tokens)
+                    Audio.audio_buffer = audio_buffer
                 except KeyboardInterrupt:
                     print("\nKapatıldı.")
                     break

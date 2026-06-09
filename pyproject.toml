@@ -5,14 +5,12 @@ description = "Canli ses modelleme"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-             "quickmt",
-             "en-core-web-trf",
              "sentencepiece",
-             "sphn",      
              "torch",
              "moshi",  
              "sounddevice",
-             "numpy<2.0.0"
+             "numpy<2.0.0",
+             "rich"
 
 ]
 
@@ -29,5 +27,3 @@ explicit = true
 torch = { index = "pytorch-cu121" }
 torchvision = { index = "pytorch-cu121" }
 torchaudio = { index = "pytorch-cu121" }
-en-core-web-trf = { path = "en_core_web_trf-3.7.3-py3-none-any.whl" }
-quickmt = { path = "./quickmt", editable = true }
